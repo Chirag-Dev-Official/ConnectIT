@@ -1,9 +1,10 @@
 """ConnectIT
 Run:  pip install "streamlit>=1.50"
       streamlit run app.py
-To make ConnectAI a real AI: pip install anthropic, then put ANTHROPIC_API_KEY=your-key in a file named .env next to app.py.
+To make ConnectAI a real AI (Google Gemini): pip install google-genai, then put GEMINI_API_KEY=your-key in a file named .env next to app.py.
 """
 import base64, hashlib, html, importlib.util, json, os, re, secrets, sqlite3, threading, time
+from urllib.parse import quote
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -31,6 +32,7 @@ if os.path.exists("chatit.json") and not os.path.exists(DB):
     os.replace("chatit.json", DB)  # keep earlier data
 #  # all accounts, chats, calls and posts are saved here
 MAX_MB = 10
+MIN_PW = 7  # passwords only need to be above 6 characters; any characters are allowed
 PAGES = ["💬 ChatIT", "📞 CallIT", "📺 WatchIT", "🤝 Besties"]
 rng = secrets.SystemRandom()
 
@@ -59,6 +61,7 @@ button[kind="primary"]{background:linear-gradient(90deg,#6D4AFF,#D9469A);border:
 .quote{border-left:4px solid #FFB224;background:#0000002b;border-radius:10px;padding:6px 10px;margin-bottom:6px;font-size:.9rem}
 .gone{font-style:italic;opacity:.7}
 .react{font-size:1.1rem;margin-top:2px}
+.badge{background:#25D366;color:#fff!important;border-radius:999px;padding:3px 10px;font-weight:800;font-size:.9rem}
 </style>""", unsafe_allow_html=True)
 
 
@@ -69,14 +72,17 @@ SCHEMA = {
     "messages": "id INTEGER PRIMARY KEY, s INT, r INT, body TEXT, file BLOB, fname TEXT, mime TEXT, ts REAL, reply INT, edited INT DEFAULT 0, gone INT DEFAULT 0, hide TEXT DEFAULT ',', stars TEXT DEFAULT ',', react TEXT DEFAULT ''",
     "calls": "id INTEGER PRIMARY KEY, s INT, r INT, kind TEXT, room TEXT, ts REAL",
     "posts": "id INTEGER PRIMARY KEY, uid INT, body TEXT, file BLOB, mime TEXT, story INT, ts REAL",
-    "chatset": "uid INT, peer INT, pin INT DEFAULT 0, hidden INT DEFAULT 0, cleared REAL DEFAULT 0, UNIQUE(uid,peer)",
+    "chatset": "uid INT, peer INT, pin INT DEFAULT 0, hidden INT DEFAULT 0, cleared REAL DEFAULT 0, seen REAL, UNIQUE(uid,peer)",
     "likes": "post INT, uid INT, UNIQUE(post,uid)",
     "comments": "id INTEGER PRIMARY KEY, post INT, uid INT, body TEXT, ts REAL",
 }
 
 
+SCHEMA_KEY = json.dumps(SCHEMA)  # changing the tables changes this key, so the database is rebuilt
+
+
 @st.cache_resource
-def store():
+def store(schema_key):
     con = sqlite3.connect(":memory:", check_same_thread=False)
     con.row_factory = sqlite3.Row
     for table, cols in SCHEMA.items():
@@ -102,7 +108,7 @@ def save(con):
 
 
 def q(sql, *args):
-    con, lock = store()
+    con, lock = store(SCHEMA_KEY)
     with lock:
         cur = con.execute(sql, args)
         if cur.description:
@@ -188,7 +194,7 @@ def canned_reply(text):
 
 
 GREETING = "Hi, I'm ConnectAI ✨ your first besty! Ask me anything, from homework to ideas to what to reply to a friend."
-AI_MODEL = "claude-haiku-5-5"  # or "claude-sonnet-5-5" for smarter but slower and pricier answers
+AI_MODEL = "gemini-flash-latest"  # if you get a "NotFound" error, try "gemini-2.5-flash"
 AI_PROMPT = ("You are ConnectAI, the built-in AI assistant of the ConnectIT chat app, living in the person's chat list "
              "like a friend. Reply in short, warm, WhatsApp-style messages, in the language the person writes in. "
              "Use plain text, no markdown headings. You can answer questions, brainstorm, write and translate. "
@@ -197,14 +203,21 @@ AI_PROMPT = ("You are ConnectAI, the built-in AI assistant of the ConnectIT chat
 
 def api_key():
     try:
-        key = os.environ.get("ANTHROPIC_API_KEY") or st.secrets["ANTHROPIC_API_KEY"]
+        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or st.secrets["GEMINI_API_KEY"]
     except Exception:
         return ""
     return "" if key.startswith("paste-") else key
 
 
+def has_sdk():
+    try:
+        return importlib.util.find_spec("google.genai") is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def ai_reply(ai, text, up=None):
-    """Asks Claude when a key is set, otherwise falls back to simple canned replies."""
+    """Asks Gemini when a key is set, otherwise falls back to simple canned replies."""
     key = api_key()
     if not key:
         return canned_reply(text)
@@ -212,29 +225,35 @@ def ai_reply(ai, text, up=None):
     for m in msgs(ai)[-20:]:
         if m["gone"]:
             continue
-        role = "assistant" if m["s"] == ai else "user"
+        role = "model" if m["s"] == ai else "user"
         content = m["body"] or f"[sent a file: {m['fname']}]"
-        if turns and turns[-1]["role"] == role:
-            turns[-1]["content"] += "\n" + content
+        if turns and turns[-1][0] == role:
+            turns[-1][1] += "\n" + content
         else:
-            turns.append({"role": role, "content": content})
-    while turns and turns[0]["role"] != "user":
+            turns.append([role, content])
+    while turns and turns[0][0] != "user":
         turns.pop(0)
-    if up and up.type in ("image/png", "image/jpeg", "image/gif", "image/webp") and turns:
-        turns[-1]["content"] = [{"type": "image", "source": {"type": "base64", "media_type": up.type,
-                                 "data": base64.b64encode(up.getvalue()).decode()}},
-                                {"type": "text", "text": turns[-1]["content"]}]
+    if not turns:
+        return canned_reply(text)
     try:
-        import anthropic
-        resp = anthropic.Anthropic(api_key=key).messages.create(
-            model=AI_MODEL, max_tokens=600, system=AI_PROMPT, messages=turns)
-        return "".join(b.text for b in resp.content if b.type == "text").strip() or "…"
+        from google import genai
+        from google.genai import types
+        parts = [[types.Part(text=t)] for _, t in turns]
+        if up and up.type in ("image/png", "image/jpeg", "image/gif", "image/webp"):
+            parts[-1].insert(0, types.Part.from_bytes(data=up.getvalue(), mime_type=up.type))
+        contents = [types.Content(role=r, parts=ps) for (r, _), ps in zip(turns, parts)]
+        client = genai.Client(api_key=key)  # keep it in a variable, or the library closes it too early
+        resp = client.models.generate_content(
+            model=AI_MODEL, contents=contents,
+            config=types.GenerateContentConfig(system_instruction=AI_PROMPT, max_output_tokens=2000))
+        return (resp.text or "").strip() or "…"
     except ImportError:
-        return "I need one more thing: run  pip install anthropic  and restart the app."
+        return "I need one more thing: run  pip install google-genai  and restart the app."
     except Exception as e:
-        name = type(e).__name__
-        hint = " Check the API key in your .env file." if name == "AuthenticationError" else ""
-        return f"Sorry, I couldn't answer just now ({name}).{hint}"
+        hint = {400: " Check your API key in the .env file.", 403: " Check your API key in the .env file.",
+                404: " That model name isn't available, so change AI_MODEL.",
+                429: " Rate limit reached, wait a minute and try again."}.get(getattr(e, "code", None), "")
+        return f"Sorry, I couldn't answer just now ({type(e).__name__}: {str(e)[:160]}).{hint}"
 
 
 def send(to, body, up=None, reply=None):
@@ -304,8 +323,12 @@ def login():
             return
     rows = q("SELECT * FROM users WHERE name=?", name)
     if mode == "Create account":
-        if not re.fullmatch(r"[A-Za-z0-9_]{3,20}", name) or len(pw) < 8:
-            return st.error("Use 3–20 letters, numbers or _ for the username, and 8+ characters for the password.")
+        if not (3 <= len(name) <= 20 and re.fullmatch(r"[A-Za-z0-9_]+( [A-Za-z0-9_]+)*", name)):
+            return st.error("Username: 3 to 20 characters. Letters, numbers, _ and single spaces are fine, like Chai bhai.")
+        if name.replace(" ", "").replace("_", "").lower() == "connectai":
+            return st.error("That name is reserved. Try another.")
+        if len(pw) < MIN_PW:
+            return st.error(f"Password must be at least {MIN_PW} characters. Any characters are fine.")
         salt = secrets.token_bytes(16)
         try:
             uid = q("INSERT INTO users(name,salt,pw,token) VALUES(?,?,?,?)", name, salt, hashed(pw, salt), make_token())
@@ -388,6 +411,11 @@ def starred(other, name):
 @st.fragment(run_every=3)
 def thread(other, name, word):
     rows = msgs(other)
+    last_in = max((m["ts"] for m in rows if m["s"] == other), default=0)  # mark this chat as read
+    seen = q("SELECT seen FROM chatset WHERE uid=? AND peer=?", me["id"], other)
+    if last_in > ((seen[0]["seen"] or 0) if seen else 0):
+        q("INSERT INTO chatset(uid,peer,seen) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET seen=excluded.seen",
+          me["id"], other, time.time())
     by = {m["id"]: m for m in rows}
     shown = [m for m in rows if word.lower() in snip(m).lower()]
     tag = f",{me['id']},"
@@ -444,23 +472,80 @@ def message_options(other, name):
     st.caption(f"Info: sent {clock(m['ts'])}" + (" · edited" if m["edited"] else ""))
 
 
-def chats():
-    buds = friends(me["id"])
-    if not buds:
-        return st.info("Add a besty to start chatting.")
+DING = """<script>
+const c = new (window.AudioContext || window.webkitAudioContext)();
+c.resume();
+[[880, 0], [1320, .14]].forEach(([f, t]) => {
+  const o = c.createOscillator(), g = c.createGain();
+  o.frequency.value = f; o.connect(g); g.connect(c.destination);
+  g.gain.setValueAtTime(.0001, c.currentTime + t);
+  g.gain.exponentialRampToValueAtTime(.3, c.currentTime + t + .02);
+  g.gain.exponentialRampToValueAtTime(.0001, c.currentTime + t + .3);
+  o.start(c.currentTime + t); o.stop(c.currentTime + t + .35);
+});
+</script>"""
+
+
+@st.fragment(run_every=3)
+def notifier():
+    """Plays a sound when a new message arrives, on any page, while the tab is open."""
+    top = q("SELECT MAX(id) m FROM messages WHERE r=? AND s!=?", me["id"], me["id"])[0]["m"] or 0
+    heard = st.session_state.setdefault("heard", top)
+    if top > heard:
+        st.session_state.heard = top
+        if st.session_state.get("sound", True):
+            components.html(DING + f"<!-- {top} -->", height=0)
+
+
+def chat_items():
+    """Besties with last message, settings and unread count. ConnectAI first, then pinned, then newest."""
     sets = {r["peer"]: r for r in q("SELECT * FROM chatset WHERE uid=?", me["id"])}
     items = []
-    for u in buds:
+    for u in friends(me["id"]):
         cs = sets.get(u["id"])
+        if cs is None or cs["seen"] is None:  # first time: only count messages from now on
+            q("""INSERT INTO chatset(uid,peer,seen) VALUES(?,?,?) ON CONFLICT(uid,peer)
+                DO UPDATE SET seen=COALESCE(chatset.seen, excluded.seen)""", me["id"], u["id"], time.time())
+            cs = sets[u["id"]] = q("SELECT * FROM chatset WHERE uid=? AND peer=?", me["id"], u["id"])[0]
+        cut = cs["cleared"] or 0
         last = q("""SELECT body,fname,ts,gone FROM messages WHERE ((s=? AND r=?) OR (s=? AND r=?))
             AND instr(hide,?)=0 ORDER BY id DESC LIMIT 1""", me["id"], u["id"], u["id"], me["id"], f",{me['id']},")
-        last = last[0] if last and last[0]["ts"] > (cs["cleared"] if cs else 0) else None
-        if cs and cs["hidden"] and not last:
+        last = last[0] if last and last[0]["ts"] > cut else None
+        if cs["hidden"] and not last:
             continue
-        items.append((not (cs and cs["pin"]), -(last["ts"] if last else 0), u, last, cs))
-    if not items:
-        return st.info("No chats yet. Open Besties and tap Chat to start one.")
+        unread = q("""SELECT COUNT(*) n FROM messages WHERE s=? AND r=? AND ts>? AND gone=0 AND instr(hide,?)=0""",
+                   u["id"], me["id"], max(cut, cs["seen"] or 0), f",{me['id']},")[0]["n"]
+        items.append((not cs["pin"], -(last["ts"] if last else 0), u, last, cs, unread))
     items.sort(key=lambda t: (t[2]["id"] != ai_id(), t[0], t[1]))  # ConnectAI always first
+    return items, sets
+
+
+def pick(uid):
+    st.session_state.update(friend=uid, switch=True)
+
+
+@st.fragment(run_every=3)
+def chat_list(other):
+    items, _ = chat_items()
+    for _, _, u, last, cs, unread in items:
+        row, badge = st.columns([5, 1], vertical_alignment="center")
+        row.button(("✨ " if u["id"] == ai_id() else "") + ("📌 " if cs["pin"] else "") + u["name"],
+                   key=f"open{u['id']}", type="primary" if u["id"] == other else "secondary",
+                   on_click=pick, args=(u["id"],), width="stretch")
+        if unread and u["id"] != other:
+            badge.markdown(f'<span class="badge">{"99+" if unread > 99 else unread}</span>', unsafe_allow_html=True)
+        if last:
+            stamp = time.strftime("%H:%M", time.localtime(last["ts"]))
+            st.markdown('<span style="opacity:.7">' + html.escape(snip(last)[:24]) + " · " + stamp + "</span>",
+                        unsafe_allow_html=True)
+    if st.session_state.pop("switch", False):
+        st.rerun()
+
+
+def chats():
+    items, sets = chat_items()
+    if not items:
+        return st.info("No chats yet. Search for someone, or open Besties and tap Chat.")
     names = {t[2]["id"]: t[2]["name"] for t in items}
     if st.session_state.get("friend") not in names:
         st.session_state.friend = next(iter(names))
@@ -470,12 +555,7 @@ def chats():
     with st.sidebar:
         st.divider()
         st.caption("YOUR CHATS")
-        for _, _, u, last, cs in items:
-            st.button(("✨ " if u["id"] == ai_id() else "") + ("📌 " if cs and cs["pin"] else "") + u["name"], key=f"open{u['id']}",
-                      type="primary" if u["id"] == other else "secondary",
-                      on_click=st.session_state.update, kwargs={"friend": u["id"]}, width="stretch")
-            if last:
-                st.markdown('<span style="opacity:.7">' + html.escape(snip(last)[:28]) + "</span>", unsafe_allow_html=True)
+        chat_list(other)
     with convo:
         head, voice, video, menu = st.columns([3, 1, 1, 1])
         head.markdown(f"{avatar(name)}<b>{html.escape(name)}</b>" + (" ✨ <small>AI assistant</small>" if other == ai_id() else ""),
@@ -507,9 +587,9 @@ def chats():
                     "AND ((s=? AND r=?) OR (s=? AND r=?))", pair)])
         if other == ai_id():
             if not api_key():
-                st.warning("ConnectAI is in basic mode. Put ANTHROPIC_API_KEY=your-key in a .env file next to app.py, then restart.")
-            elif importlib.util.find_spec("anthropic") is None:
-                st.warning("Almost there: run  pip install anthropic  and restart the app.")
+                st.warning("ConnectAI is in basic mode. Put GEMINI_API_KEY=your-key in a .env file next to app.py, then restart.")
+            elif not has_sdk():
+                st.warning("Almost there: run  pip install google-genai  and restart the app.")
         word = st.text_input("Search this chat", placeholder="Search this chat", label_visibility="collapsed")
         area = st.container()
         for col, emoji in zip(st.columns(5), ["👋", "😂", "❤️", "👍", "🔥"]):
@@ -566,7 +646,7 @@ def callit():
     if live:
         kind = live["kind"]
         st.subheader(f"{kind} call: {live['caller']} and {live['callee']}")
-        url = f"https://vdo.ninja/?room={live['room']}&label={me['name']}&webcam&autostart"
+        url = f"https://vdo.ninja/?room={live['room']}&label={quote(me['name'])}&webcam&autostart"
         if kind != "Video":
             url += "&videodevice=0"  # audio only
         if kind.startswith("3D"):
@@ -683,12 +763,14 @@ st.session_state.pop("jump", None)
 sam = ai_id()
 if sam and not link(me["id"], sam):
     q("INSERT INTO besties VALUES(?,?,'accepted')", sam, me["id"])
+    q("INSERT OR IGNORE INTO chatset(uid,peer,seen) VALUES(?,?,?)", me["id"], sam, time.time() - 1)
     say(sam, me["id"], GREETING)
 
 with st.sidebar:
     st.markdown(f'{avatar(me["name"])}<span style="color:#fff;font-size:1.15rem">Welcome back,<br>'
                 f'<b>{html.escape(me["name"])}</b> 👋</span>', unsafe_allow_html=True)
     page = st.radio("Go to", PAGES, key="page", label_visibility="collapsed")
+    st.toggle("🔔 Message sound", value=True, key="sound")
 
 subtitle = ["Your chats", "Voice, video and 3D calls", "Posts and 24-hour status", "Your people"][PAGES.index(page)]
 st.markdown(f'<div class="hero"><h1>ConnectIT</h1><p>{subtitle}</p></div>', unsafe_allow_html=True)
@@ -701,6 +783,7 @@ if out_col.button("Log out", width="stretch"):
     st.session_state.clear()
     st.rerun()
 ringing()
+notifier()
 find = st.text_input("Search", placeholder="🔍 Find anyone by username or token", label_visibility="collapsed", key="global_search").strip()
 if find:
     found = q("""SELECT id,name FROM users WHERE id!=? AND (token=? OR instr(lower(name), lower(?))>0)
