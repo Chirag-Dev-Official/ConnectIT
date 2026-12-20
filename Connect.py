@@ -1,7 +1,7 @@
-"""ConnectIT
+"""PingIT
 Run:  pip install "streamlit>=1.50"
-      streamlit run app.py
-To make ConnectAI a real AI (Google Gemini): pip install google-genai, then put GEMINI_API_KEY=your-key in a file named .env next to app.py.
+      streamlit run PING.py
+To make PingAI a real AI (Google Gemini): pip install google-genai, then put GEMINI_API_KEY=your-key in a file named .env next to PING.py.
 """
 import base64, hashlib, html, importlib.util, json, os, re, secrets, sqlite3, threading, time
 from urllib.parse import quote
@@ -10,7 +10,7 @@ import streamlit.components.v1 as components
 
 
 def load_env():
-    """Reads KEY=VALUE lines from a .env file next to app.py (or the current folder) into the environment."""
+    """Reads KEY=VALUE lines from a .env file next to the script (or the current folder) into the environment."""
     for folder in (os.path.dirname(os.path.abspath(__file__)), os.getcwd()):
         path = os.path.join(folder, ".env")
         if not os.path.exists(path):
@@ -27,45 +27,63 @@ def load_env():
 
 load_env()
 
-DB = "connectit.json"
-if os.path.exists("chatit.json") and not os.path.exists(DB):
-    os.replace("chatit.json", DB)  # keep earlier data
-#  # all accounts, chats, calls and posts are saved here
+DB = "pingit.json"
+for old in ("connectit.json", "chatit.json"):  # keep data saved under the earlier app names
+    if os.path.exists(old) and not os.path.exists(DB):
+        os.replace(old, DB)
+# all accounts, chats, calls and posts are saved here
 MAX_MB = 10
 MIN_PW = 7  # passwords only need to be above 6 characters; any characters are allowed
-PAGES = ["💬 ChatIT", "📞 CallIT", "📺 WatchIT", "🤝 Besties"]
+PAGES = ["ChatIT", "CallIT", "WatchIT", "Besties"]
 rng = secrets.SystemRandom()
 
-st.set_page_config(page_title="ConnectIT", page_icon="💬", layout="wide")
+st.set_page_config(page_title="PingIT", page_icon="💬", layout="wide")
 st.markdown("""<style>
-@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap');
-html{font-size:18px}
-html,body,.stApp,button,input,textarea{font-family:'Bricolage Grotesque',sans-serif}
-.block-container{max-width:1250px;padding-top:3.5rem}
-[data-testid="stSidebar"]{background:linear-gradient(170deg,#321C7A,#140F30)}
-[data-testid="stSidebar"] :is(p,span,label){color:#fff}
-[data-testid="stSidebar"] button{background:#ffffff1f;border-color:#ffffff40}
-[data-testid="stSidebar"] :is(pre,code){background:#ffffff1a!important;color:#FFD666!important}
-[data-testid="stSidebar"] [role="radiogroup"] label{width:100%;padding:13px;border-radius:16px}
-[data-testid="stSidebar"] [role="radiogroup"] p{font-size:1.2rem;font-weight:600}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#7C5CFF}
-.stButton button,.stDownloadButton button,.stLinkButton a{border-radius:14px;min-height:48px}
-button[kind="primary"]{background:linear-gradient(90deg,#6D4AFF,#D9469A);border:0;color:#fff}
-.hero{background:linear-gradient(115deg,#5B3DF5,#C3389F 60%,#F9734D);border-radius:28px;padding:24px 32px;margin-bottom:12px}
-.hero h1,.hero p{color:#fff!important;margin:0;padding:0}
-.hero h1{font-size:3rem;font-weight:800}
-.av{display:inline-flex;width:48px;height:48px;border-radius:50%;align-items:center;justify-content:center;color:#fff!important;font-weight:800;margin-right:12px}
-.bubble{padding:12px 18px;border-radius:22px 22px 22px 6px;background:#EBE6FF;color:#1D1446;width:fit-content;max-width:80%;white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;font-size:1.05rem}
-.me{margin-left:auto;background:linear-gradient(120deg,#6D4AFF,#B23FBF);color:#fff;border-radius:22px 22px 6px 22px}
-.time{display:block;font-size:11px;opacity:.7;text-align:right}
-.quote{border-left:4px solid #FFB224;background:#0000002b;border-radius:10px;padding:6px 10px;margin-bottom:6px;font-size:.9rem}
-.gone{font-style:italic;opacity:.7}
-.react{font-size:1.1rem;margin-top:2px}
-.badge{background:#25D366;color:#fff!important;border-radius:999px;padding:3px 10px;font-weight:800;font-size:.9rem}
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
+:root{--acc:#2DD4BF;--ink:#04201C;--line:#232B36;--card:#171D26;--mute:#8B98A8}
+html{font-size:16px}
+html,body,.stApp,button,input,textarea{font-family:'Manrope',sans-serif}
+.block-container{max-width:1320px;padding:4rem 2.5rem 9rem !important;overflow:visible !important}
+[data-testid="stAppViewContainer"],[data-testid="stMain"],[data-testid="stMainBlockContainer"]{overflow:visible !important}
+[data-testid="stSidebar"]{background:#10151C;border-right:1px solid var(--line)}
+[data-testid="stSidebar"] :is(p,span,label,small){color:#D7DEE7}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.3rem}
+[data-testid="stSidebar"] .stButton button{justify-content:flex-start;text-align:left;border:0;background:transparent;min-height:40px;border-radius:10px}
+[data-testid="stSidebar"] .stButton button:hover{background:#1A222D}
+[data-testid="stSidebar"] hr{margin:.6rem 0;border-color:var(--line)}
+.stButton button,.stDownloadButton button,.stLinkButton a{border-radius:10px;min-height:42px;font-weight:600}
+button[kind="primary"]{background:var(--acc);color:var(--ink);border:0}
+button[kind="tertiary"]{border:1px solid var(--line)!important;border-radius:10px!important;background:#10151C!important}
+button[kind="tertiary"]:hover{border-color:var(--acc)!important;background:#171D26!important}
+[data-testid="stSidebar"] .stButton button[kind="tertiary"]{border:0!important;background:transparent!important}
+[data-testid="stSidebar"] .stButton button[kind="tertiary"]:hover{background:#1A222D!important}
+[data-testid="stSidebar"] button[kind="primary"]{background:#2DD4BF1F;box-shadow:inset 3px 0 0 var(--acc)}
+[data-testid="stSidebar"] button[kind="primary"] *{color:var(--acc)!important}
+.hero{padding:6px 0 10px}
+.hero h1{font-size:2.4rem;font-weight:800;margin:0;padding:0}
+.hero p{opacity:.7;margin:0}
+.brand{font-size:1.4rem;font-weight:800;padding:.2rem .4rem .6rem;color:#fff}
+.brand span{color:var(--acc)}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#10151C;border:1px solid var(--line);border-radius:14px;padding:12px 18px;margin-top:12px;margin-bottom:14px}
+.ptitle{font-size:1.25rem;font-weight:800;color:#fff;margin:0;line-height:1.3}
+.subhint{font-size:.82rem;color:var(--mute)}
+.rail-head{font-size:.78rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin-bottom:8px}
+.chat-head{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#10151C;border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin-bottom:10px}
+.av{display:inline-flex;width:38px;height:38px;border-radius:50%;align-items:center;justify-content:center;color:#fff!important;font-weight:700;margin-right:10px;font-size:.95rem}
+.who{display:inline-flex;flex-direction:column;vertical-align:middle;line-height:1.25}
+.who small{color:var(--mute)}
+.bubble{padding:9px 14px;border-radius:14px 14px 14px 4px;background:var(--card);border:1px solid var(--line);color:#E6EDF3;width:fit-content;max-width:78%;white-space:pre-wrap;overflow-wrap:anywhere;margin:3px 0;font-size:.95rem}
+.me{margin-left:auto;background:#0F5F59;border-color:#13746C;color:#F2FFFD;border-radius:14px 14px 4px 14px}
+.time{display:block;font-size:10.5px;opacity:.6;text-align:right;margin-top:2px}
+.quote{border-left:3px solid var(--acc);background:#0000002e;border-radius:8px;padding:5px 9px;margin-bottom:5px;font-size:.85rem}
+.gone{font-style:italic;opacity:.65}
+.react{font-size:1rem;margin-top:2px}
+.badge{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;background:var(--acc);color:var(--ink)!important;border-radius:999px;font-weight:800;font-size:.75rem;line-height:1;flex-shrink:0}
+.peek{font-size:.76rem;color:var(--mute);margin:-2px 0 8px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>""", unsafe_allow_html=True)
 
 
-# ---------- data: kept in chatit.json, queried through an in-memory database ----------
+# ---------- data: kept in pingit.json, queried through an in-memory database ----------
 SCHEMA = {
     "users": "id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, salt BLOB, pw BLOB, token TEXT UNIQUE",
     "besties": "a INT, b INT, status TEXT, UNIQUE(a,b)",
@@ -168,15 +186,16 @@ def say(sender, to, body):
 
 @st.cache_resource
 def ai_id():
-    """Creates ConnectAI, the built-in AI besty. An empty password means nobody can log in as ConnectAI."""
-    q("UPDATE users SET name='ConnectAI' WHERE name='Sam' AND length(pw)=0")  # rename the old demo besty
-    rows = q("SELECT id,pw FROM users WHERE name='ConnectAI'")
+    """Creates PingAI, the built-in AI besty. An empty password means nobody can log in as PingAI."""
+    q("UPDATE users SET name='PingAI' WHERE name IN ('Sam','ConnectAI') AND length(pw)=0")  # rename the old bot
+    rows = q("SELECT id,pw FROM users WHERE name='PingAI'")
     if rows:
         if not rows[0]["pw"]:  # fix the greeting saved by the old Sam bot
-            q("UPDATE messages SET body=? WHERE s=? AND body LIKE ?", GREETING, rows[0]["id"], "Hi, I'm Sam%")
+            q("UPDATE messages SET body=? WHERE s=? AND (body LIKE ? OR body LIKE ?)", GREETING, rows[0]["id"],
+              "Hi, I'm Sam%", "Hi, I'm ConnectAI%")
         return None if rows[0]["pw"] else rows[0]["id"]
-    sid = q("INSERT INTO users(name,salt,pw,token) VALUES('ConnectAI',?,?,?)", b"", b"", make_token())
-    q("INSERT INTO posts(uid,body,story,ts) VALUES(?,?,0,?)", sid, "Welcome to ConnectIT! 🎉", time.time())
+    sid = q("INSERT INTO users(name,salt,pw,token) VALUES('PingAI',?,?,?)", b"", b"", make_token())
+    q("INSERT INTO posts(uid,body,story,ts) VALUES(?,?,0,?)", sid, "Welcome to PingIT! 🎉", time.time())
     return sid
 
 
@@ -193,9 +212,9 @@ def canned_reply(text):
     return rng.choice(["Nice! Tell me more 😄", "Haha, I like that!", "Got it 👍", "Sounds fun!"])
 
 
-GREETING = "Hi, I'm ConnectAI ✨ your first besty! Ask me anything, from homework to ideas to what to reply to a friend."
+GREETING = "Hi, I'm PingAI ✨ your first besty! Ask me anything, from homework to ideas to what to reply to a friend."
 AI_MODEL = "gemini-flash-latest"  # if you get a "NotFound" error, try "gemini-2.5-flash"
-AI_PROMPT = ("You are ConnectAI, the built-in AI assistant of the ConnectIT chat app, living in the person's chat list "
+AI_PROMPT = ("You are PingAI, the built-in AI assistant of the PingIT chat app, living in the person's chat list "
              "like a friend. Reply in short, warm, WhatsApp-style messages, in the language the person writes in. "
              "Use plain text, no markdown headings. You can answer questions, brainstorm, write and translate. "
              "You cannot make or answer calls, and you cannot see the person's other chats.")
@@ -203,8 +222,10 @@ AI_PROMPT = ("You are ConnectAI, the built-in AI assistant of the ConnectIT chat
 
 def api_key():
     try:
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or st.secrets["GEMINI_API_KEY"]
+        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
     except Exception:
+        return ""
+    if not isinstance(key, str):
         return ""
     return "" if key.startswith("paste-") else key
 
@@ -264,7 +285,7 @@ def send(to, body, up=None, reply=None):
 
 
 def avatar(name):
-    color = ["#7C5CFF", "#E8547A", "#0CA678", "#E8890C", "#1C7ED6"][sum(map(ord, name)) % 5]
+    color = ["#334155", "#1F4E5F", "#3F3D56", "#4A4E69", "#2E5E4E"][sum(map(ord, name)) % 5]
     return f'<span class="av" style="background:{color}">{html.escape(name[0].upper())}</span>'
 
 
@@ -292,7 +313,7 @@ def open_chat(friend_id):
 
 def start_call(to, kind):
     call = q("INSERT INTO calls(s,r,kind,room,ts) VALUES(?,?,?,?,?)",
-             me["id"], to, kind, "connectit" + secrets.token_hex(8), time.time())
+             me["id"], to, kind, "pingit" + secrets.token_hex(8), time.time())
     send(to, f"📞 Started a {kind} call. Open CallIT to join.")
     go(PAGES[1], live=call)
 
@@ -313,7 +334,7 @@ def besty_button(u):
 
 # ---------- login ----------
 def login():
-    st.markdown('<div class="hero"><h1>ConnectIT</h1><p>Chat, call and share</p></div>', unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h1>PingIT</h1><p>Chat, call and share</p></div>', unsafe_allow_html=True)
     st.write("No phone number. Pick a username and get your own connection token.")
     mode = st.radio("Mode", ["Log in", "Create account"], horizontal=True, label_visibility="collapsed")
     with st.form("auth"):
@@ -325,7 +346,7 @@ def login():
     if mode == "Create account":
         if not (3 <= len(name) <= 20 and re.fullmatch(r"[A-Za-z0-9_]+( [A-Za-z0-9_]+)*", name)):
             return st.error("Username: 3 to 20 characters. Letters, numbers, _ and single spaces are fine, like Chai bhai.")
-        if name.replace(" ", "").replace("_", "").lower() == "connectai":
+        if name.replace(" ", "").replace("_", "").lower() in ("connectai", "pingai"):
             return st.error("That name is reserved. Try another.")
         if len(pw) < MIN_PW:
             return st.error(f"Password must be at least {MIN_PW} characters. Any characters are fine.")
@@ -390,7 +411,7 @@ def info(uid, name):
     tag, rows = f",{me['id']},", msgs(uid)
     st.markdown(avatar(name) + f"<b>{html.escape(name)}</b>", unsafe_allow_html=True)
     st.caption("About")
-    st.write("Built-in AI assistant ✨" if uid == ai_id() else "Hey there! I am using ConnectIT.")
+    st.write("Built-in AI assistant ✨" if uid == ai_id() else "Hey there! I am using PingIT.")
     st.caption("Connection token")
     st.code(q("SELECT token FROM users WHERE id=?", uid)[0]["token"], language=None)
     st.write(f"💬 {len(rows)} messages · 📎 {sum(1 for m in rows if m['file'])} media · "
@@ -409,7 +430,7 @@ def starred(other, name):
 
 
 @st.fragment(run_every=3)
-def thread(other, name, word):
+def thread(other, name, word, height=290):
     rows = msgs(other)
     last_in = max((m["ts"] for m in rows if m["s"] == other), default=0)  # mark this chat as read
     seen = q("SELECT seen FROM chatset WHERE uid=? AND peer=?", me["id"], other)
@@ -419,7 +440,9 @@ def thread(other, name, word):
     by = {m["id"]: m for m in rows}
     shown = [m for m in rows if word.lower() in snip(m).lower()]
     tag = f",{me['id']},"
-    with st.container(height=520):
+    with st.container(height=height):
+        if word:
+            st.caption(f"Showing messages that contain: {word}")
         if not shown:
             st.caption("No messages here. Say hi 👋")
         for m in shown:
@@ -498,7 +521,7 @@ def notifier():
 
 
 def chat_items():
-    """Besties with last message, settings and unread count. ConnectAI first, then pinned, then newest."""
+    """Besties with last message, settings and unread count. Pinned first, then newest message."""
     sets = {r["peer"]: r for r in q("SELECT * FROM chatset WHERE uid=?", me["id"])}
     items = []
     for u in friends(me["id"]):
@@ -516,33 +539,36 @@ def chat_items():
         unread = q("""SELECT COUNT(*) n FROM messages WHERE s=? AND r=? AND ts>? AND gone=0 AND instr(hide,?)=0""",
                    u["id"], me["id"], max(cut, cs["seen"] or 0), f",{me['id']},")[0]["n"]
         items.append((not cs["pin"], -(last["ts"] if last else 0), u, last, cs, unread))
-    items.sort(key=lambda t: (t[2]["id"] != ai_id(), t[0], t[1]))  # ConnectAI always first
+    items.sort(key=lambda t: (t[0], t[1]))  # pinned first, then newest message (WhatsApp style)
     return items, sets
 
 
 def pick(uid):
+    q("INSERT INTO chatset(uid,peer,seen) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET seen=excluded.seen",
+      me["id"], uid, time.time())
     st.session_state.update(friend=uid, switch=True)
 
 
-@st.fragment(run_every=3)
+@st.fragment(run_every=2)
 def chat_list(other):
     items, _ = chat_items()
     for _, _, u, last, cs, unread in items:
-        row, badge = st.columns([5, 1], vertical_alignment="center")
-        row.button(("✨ " if u["id"] == ai_id() else "") + ("📌 " if cs["pin"] else "") + u["name"],
-                   key=f"open{u['id']}", type="primary" if u["id"] == other else "secondary",
+        title = ("📌 " if cs["pin"] else "") + u["name"].replace("_", "\\_") + (" · AI" if u["id"] == ai_id() else "")
+        show_badge = bool(unread and u["id"] != other)
+        badge_html = f'<span class="badge">{"99+" if unread > 99 else unread}</span>' if show_badge else ""
+        row, badge = st.columns([5.2, 1], vertical_alignment="center")
+        row.button(title, key=f"open{u['id']}", type="primary" if u["id"] == other else "tertiary",
                    on_click=pick, args=(u["id"],), width="stretch")
-        if unread and u["id"] != other:
-            badge.markdown(f'<span class="badge">{"99+" if unread > 99 else unread}</span>', unsafe_allow_html=True)
+        if badge_html:
+            badge.markdown(badge_html, unsafe_allow_html=True)
         if last:
             stamp = time.strftime("%H:%M", time.localtime(last["ts"]))
-            st.markdown('<span style="opacity:.7">' + html.escape(snip(last)[:24]) + " · " + stamp + "</span>",
-                        unsafe_allow_html=True)
+            st.markdown(f'<div class="peek">{html.escape(snip(last)[:36])} · {stamp}</div>', unsafe_allow_html=True)
     if st.session_state.pop("switch", False):
         st.rerun()
 
 
-def chats():
+def chats(searching=False):
     items, sets = chat_items()
     if not items:
         return st.info("No chats yet. Search for someone, or open Besties and tap Chat.")
@@ -551,18 +577,23 @@ def chats():
         st.session_state.friend = next(iter(names))
     other = st.session_state.friend
     name = names[other]
-    convo = st.container()
-    with st.sidebar:
-        st.divider()
-        st.caption("YOUR CHATS")
-        chat_list(other)
-    with convo:
-        head, voice, video, menu = st.columns([3, 1, 1, 1])
-        head.markdown(f"{avatar(name)}<b>{html.escape(name)}</b>" + (" ✨ <small>AI assistant</small>" if other == ai_id() else ""),
-                      unsafe_allow_html=True)
-        voice.button("📞 Voice", on_click=start_call, args=(other, "Voice"), width="stretch")
-        video.button("🎥 Video", on_click=start_call, args=(other, "Video"), width="stretch")
-        with menu.popover("⋮ Menu", width="stretch"):
+
+    # Split-pane layout: chat threads on the left, active conversation in the main stage.
+    rail, stage = st.columns([1.25, 2.75], gap="medium")
+    with rail:
+        with st.container(border=True):
+            st.markdown('<div class="rail-head">Conversations</div>', unsafe_allow_html=True)
+            chat_list(other)
+
+    with stage:
+        head, voice, video, menu = st.columns([5.2, 1, 1, 1.1], vertical_alignment="center")
+        head.markdown(f'<div class="chat-head" style="margin-bottom:0">{avatar(name)}'
+                      f'<span class="who"><b>{html.escape(name)}</b>'
+                      f'<small>{"AI assistant" if other == ai_id() else "Besty"}</small></span></div>', unsafe_allow_html=True)
+        voice.button("Voice", on_click=start_call, args=(other, "Voice"), width="stretch")
+        video.button("Video", on_click=start_call, args=(other, "Video"), width="stretch")
+        with menu.popover("More", width="stretch"):
+            word = st.text_input("Search in this chat", key=f"find{other}")
             if st.button("ℹ️ Contact info", key="mi", width="stretch"):
                 info(other, name)
             if st.button("⭐ Starred messages", key="ms", width="stretch"):
@@ -587,13 +618,10 @@ def chats():
                     "AND ((s=? AND r=?) OR (s=? AND r=?))", pair)])
         if other == ai_id():
             if not api_key():
-                st.warning("ConnectAI is in basic mode. Put GEMINI_API_KEY=your-key in a .env file next to app.py, then restart.")
+                st.warning("PingAI is in basic mode. Put GEMINI_API_KEY=your-key in a .env file next to PING.py, then restart.")
             elif not has_sdk():
                 st.warning("Almost there: run  pip install google-genai  and restart the app.")
-        word = st.text_input("Search this chat", placeholder="Search this chat", label_visibility="collapsed")
         area = st.container()
-        for col, emoji in zip(st.columns(5), ["👋", "😂", "❤️", "👍", "🔥"]):
-            col.button(emoji, key="e" + emoji, on_click=send, args=(other, emoji), width="stretch")
         rid = st.session_state.get(f"reply{other}")
         if rid:
             orig = q("SELECT body,fname FROM messages WHERE id=?", rid)
@@ -603,19 +631,19 @@ def chats():
             c2.button("✖", key="rx", on_click=st.session_state.pop, args=(f"reply{other}", None))
         if text := st.chat_input(f"Message {name}"):
             send(other, text, reply=st.session_state.pop(f"reply{other}", None))
-        attach, opts = st.columns(2)
-        with attach.popover("📎 Attach", width="stretch"):
+        attach, opts, _ = st.columns([1.3, 2, 6])
+        with attach.popover("Attach", width="stretch"):
             with st.form("attach", clear_on_submit=True):
                 up = st.file_uploader("Photo, video, audio or file")
                 if st.form_submit_button("Send") and up:
-                    if up.size > MAX_MB * 1e6:
+                    if up.size > MAX_MB * 1024 * 1024:
                         st.error(f"Keep files under {MAX_MB} MB.")
                     else:
                         send(other, "", up)
-        with opts.popover("⚙️ Message options", width="stretch"):
+        with opts.popover("Message options", width="stretch"):
             message_options(other, name)
         with area:
-            thread(other, name, word)
+            thread(other, name, word, height=220 if searching else 290)
 
 
 # ---------- CallIT ----------
@@ -638,36 +666,42 @@ def scene(kind, names):
             f'{world}{avatars}<a-entity camera look-controls wasd-controls position="0 1.6 0"></a-entity></a-scene></div>')
 
 
-def callit():
+def callit(searching=False):
     calls = q("""SELECT c.*, a.name AS caller, b.name AS callee FROM calls c
         JOIN users a ON a.id=c.s JOIN users b ON b.id=c.r WHERE c.s=? OR c.r=? ORDER BY c.id DESC""",
               me["id"], me["id"])
     live = next((c for c in calls if c["id"] == st.session_state.get("live")), None)
-    if live:
-        kind = live["kind"]
-        st.subheader(f"{kind} call: {live['caller']} and {live['callee']}")
-        url = f"https://vdo.ninja/?room={live['room']}&label={quote(me['name'])}&webcam&autostart"
-        if kind != "Video":
-            url += "&videodevice=0"  # audio only
-        if kind.startswith("3D"):
-            components.html(scene(kind, [live["caller"], live["callee"]]), height=390)
-        components.iframe(url, height=460 if kind == "Video" else 220)
-        st.link_button("Open call in a new tab (if mic or camera is blocked)", url)
-        st.button("End call", on_click=st.session_state.pop, args=("live", None))
-    buds = {u["id"]: u["name"] for u in friends(me["id"])}
-    if buds:
-        other = st.selectbox("Call a besty", buds, format_func=buds.get)
-        for col, (label, kind) in zip(st.columns(5), [("📞 Voice", "Voice"), ("🎥 Video", "Video"),
-                                      ("🥽 VR", "3D-VR"), ("📱 AR", "3D-AR"), ("🌀 MR", "3D-MR")]):
-            col.button(label, on_click=start_call, args=(other, kind), width="stretch")
-    else:
-        st.info("Add a besty to make your first call.")
-    st.subheader("Call history")
-    for c in calls:
-        left, right = st.columns([4, 1])
-        arrow, who = ("↗️", c["callee"]) if c["s"] == me["id"] else ("↙️", c["caller"])
-        left.text(f"{arrow} {who}, {c['kind']}, {clock(c['ts'])}")
-        right.button("Join", key=f"j{c['id']}", on_click=go, args=(PAGES[1],), kwargs={"live": c["id"]})
+    main, log = st.columns([2.1, 1], gap="medium")
+    with main:
+        if live:
+            kind = live["kind"]
+            st.subheader(f"{kind} call: {live['caller']} and {live['callee']}")
+            url = f"https://vdo.ninja/?room={live['room']}&label={quote(me['name'])}&webcam&autostart"
+            if kind != "Video":
+                url += "&videodevice=0"  # audio only
+            if kind.startswith("3D"):
+                components.html(scene(kind, [live["caller"], live["callee"]]), height=390)
+            components.iframe(url, height=460 if kind == "Video" else 220)
+            st.link_button("Open call in a new tab (if mic or camera is blocked)", url)
+            st.button("End call", on_click=st.session_state.pop, args=("live", None))
+        buds = {u["id"]: u["name"] for u in friends(me["id"])}
+        with st.container(border=True):
+            st.markdown('<div class="rail-head">Start a Call</div>', unsafe_allow_html=True)
+            if buds:
+                other = st.selectbox("Call a besty", buds, format_func=buds.get)
+                for col, (label, kind) in zip(st.columns(5), [("📞 Voice", "Voice"), ("🎥 Video", "Video"),
+                                              ("🥽 VR", "3D-VR"), ("📱 AR", "3D-AR"), ("🌀 MR", "3D-MR")]):
+                    col.button(label, on_click=start_call, args=(other, kind), width="stretch")
+            else:
+                st.info("Add a besty to make your first call.")
+    with log:
+        with st.container(border=True):
+            st.markdown('<div class="rail-head">Call history</div>', unsafe_allow_html=True)
+            for c in calls:
+                left, right = st.columns([3.2, 1], vertical_alignment="center")
+                arrow, who = ("↗️", c["callee"]) if c["s"] == me["id"] else ("↙️", c["caller"])
+                left.caption(f"{arrow} {who} · {c['kind']} · {clock(c['ts'])}")
+                right.button("Join", key=f"j{c['id']}", on_click=go, args=(PAGES[1],), kwargs={"live": c["id"]})
 
 
 @st.fragment(run_every=5)
@@ -682,49 +716,52 @@ def ringing():
 
 
 # ---------- WatchIT ----------
-def watchit():
-    with st.expander("➕ Create a post or status"):
-        with st.form("post", clear_on_submit=True):
-            body = st.text_area("What's happening?", max_chars=1000)
-            up = st.file_uploader("Photo or video", type=["png", "jpg", "jpeg", "gif", "mp4", "webm"])
-            story = st.checkbox("24-hour status (besties only)")
-            if st.form_submit_button("Post", type="primary") and (body or up):
-                if up and up.size > MAX_MB * 1e6:
-                    st.error(f"Keep files under {MAX_MB} MB.")
-                else:
-                    q("INSERT INTO posts(uid,body,file,mime,story,ts) VALUES(?,?,?,?,?,?)", me["id"], body,
-                      up.getvalue() if up else None, up.type if up else None, int(story), time.time())
-    view = st.radio("Show", ["Feed", "Status"], horizontal=True, label_visibility="collapsed")
-    sql = "SELECT p.*,u.name FROM posts p JOIN users u ON u.id=p.uid "
-    if view == "Feed":
-        posts = q(sql + "WHERE story=0 ORDER BY p.id DESC LIMIT 20")
-    else:
-        ids = {me["id"], *(u["id"] for u in friends(me["id"]))}
-        posts = [p for p in q(sql + "WHERE story=1 AND ts>? ORDER BY p.id DESC", time.time() - 86400)
-                 if p["uid"] in ids]
-    if not posts:
-        st.info("Nothing here yet. Be the first to post.")
-    for p in posts:
-        pid = p["id"]
-        with st.container(border=True):
-            st.markdown(f"**{html.escape(p['name'])}** · {clock(p['ts'])}")
-            if p["body"]:
-                st.text(p["body"])
-            if p["file"]:
-                media(p["file"], p["mime"], None, f"p{pid}")
-            liked = q("SELECT 1 FROM likes WHERE post=? AND uid=?", pid, me["id"])
-            count = q("SELECT COUNT(*) n FROM likes WHERE post=?", pid)[0]["n"]
-            st.button(f"{'❤️' if liked else '🤍'} {count}", key=f"l{pid}", on_click=q, args=(
-                "DELETE FROM likes WHERE post=? AND uid=?" if liked else "INSERT OR IGNORE INTO likes VALUES(?,?)",
-                pid, me["id"]))
-            with st.expander("Comments"):
-                for c in q("SELECT c.body,u.name FROM comments c JOIN users u ON u.id=c.uid WHERE post=?", pid):
-                    st.text(f"{c['name']}: {c['body']}")
-                with st.form(f"f{pid}", clear_on_submit=True):
-                    reply = st.text_input("Add a comment")
-                    if st.form_submit_button("Comment") and reply:
-                        q("INSERT INTO comments(post,uid,body,ts) VALUES(?,?,?,?)", pid, me["id"], reply, time.time())
-                        st.rerun()
+def watchit(searching=False):
+    composer, stream = st.columns([1.05, 1.95], gap="medium")
+    with composer:
+        with st.expander("➕ Create a post or status", expanded=True):
+            with st.form("post", clear_on_submit=True):
+                body = st.text_area("What's happening?", max_chars=1000)
+                up = st.file_uploader("Photo or video", type=["png", "jpg", "jpeg", "gif", "mp4", "webm"])
+                story = st.checkbox("24-hour status (besties only)")
+                if st.form_submit_button("Post", type="primary") and (body or up):
+                    if up and up.size > MAX_MB * 1024 * 1024:
+                        st.error(f"Keep files under {MAX_MB} MB.")
+                    else:
+                        q("INSERT INTO posts(uid,body,file,mime,story,ts) VALUES(?,?,?,?,?,?)", me["id"], body,
+                          up.getvalue() if up else None, up.type if up else None, int(story), time.time())
+    with stream:
+        view = st.radio("Show", ["Feed", "Status"], horizontal=True, label_visibility="collapsed")
+        sql = "SELECT p.*,u.name FROM posts p JOIN users u ON u.id=p.uid "
+        if view == "Feed":
+            posts = q(sql + "WHERE story=0 ORDER BY p.id DESC LIMIT 20")
+        else:
+            ids = {me["id"], *(u["id"] for u in friends(me["id"]))}
+            posts = [p for p in q(sql + "WHERE story=1 AND ts>? ORDER BY p.id DESC", time.time() - 86400)
+                     if p["uid"] in ids]
+        if not posts:
+            st.info("Nothing here yet. Be the first to post.")
+        for p in posts:
+            pid = p["id"]
+            with st.container(border=True):
+                st.markdown(f"**{html.escape(p['name'])}** · {clock(p['ts'])}")
+                if p["body"]:
+                    st.text(p["body"])
+                if p["file"]:
+                    media(p["file"], p["mime"], None, f"p{pid}")
+                liked = q("SELECT 1 FROM likes WHERE post=? AND uid=?", pid, me["id"])
+                count = q("SELECT COUNT(*) n FROM likes WHERE post=?", pid)[0]["n"]
+                st.button(f"{'❤️' if liked else '🤍'} {count}", key=f"l{pid}", on_click=q, args=(
+                    "DELETE FROM likes WHERE post=? AND uid=?" if liked else "INSERT OR IGNORE INTO likes VALUES(?,?)",
+                    pid, me["id"]))
+                with st.expander("Comments"):
+                    for c in q("SELECT c.body,u.name FROM comments c JOIN users u ON u.id=c.uid WHERE post=?", pid):
+                        st.text(f"{c['name']}: {c['body']}")
+                    with st.form(f"f{pid}", clear_on_submit=True):
+                        reply = st.text_input("Add a comment")
+                        if st.form_submit_button("Comment") and reply:
+                            q("INSERT INTO comments(post,uid,body,ts) VALUES(?,?,?,?)", pid, me["id"], reply, time.time())
+                            st.rerun()
 
 
 # ---------- besties ----------
@@ -735,22 +772,27 @@ def person(u, prefix=""):
         besty_button(u)
 
 
-def besties():
+def besties(searching=False):
+    reqs, circle = st.columns([1, 1.4], gap="medium")
     asks = q("SELECT u.id,u.name FROM users u JOIN besties f ON f.a=u.id WHERE f.b=? AND status='pending'", me["id"])
-    st.subheader("Requests")
-    for u in asks:
-        person(u)
-        st.button("Decline", key=f"d{u['id']}", on_click=q,
-                  args=("DELETE FROM besties WHERE a=? AND b=?", u["id"], me["id"]))
-    if not asks:
-        st.caption("No new requests.")
-    st.subheader("Your besties")
-    for u in friends(me["id"]):
+    with reqs:
         with st.container(border=True):
-            person(u)
-            if u["id"] != ai_id():
-                st.button("Remove besty", key=f"x{u['id']}", on_click=q, args=(
-                    "DELETE FROM besties WHERE (a=? AND b=?) OR (a=? AND b=?)", me["id"], u["id"], u["id"], me["id"]))
+            st.subheader("Requests")
+            for u in asks:
+                person(u)
+                st.button("Decline", key=f"d{u['id']}", on_click=q,
+                          args=("DELETE FROM besties WHERE a=? AND b=?", u["id"], me["id"]))
+            if not asks:
+                st.caption("No new requests.")
+    with circle:
+        with st.container(border=True):
+            st.subheader("Your besties")
+            for u in friends(me["id"]):
+                with st.container(border=True):
+                    person(u)
+                    if u["id"] != ai_id():
+                        st.button("Remove besty", key=f"x{u['id']}", on_click=q, args=(
+                            "DELETE FROM besties WHERE (a=? AND b=?) OR (a=? AND b=?)", me["id"], u["id"], u["id"], me["id"]))
 
 
 # ---------- app ----------
@@ -766,25 +808,50 @@ if sam and not link(me["id"], sam):
     q("INSERT OR IGNORE INTO chatset(uid,peer,seen) VALUES(?,?,?)", me["id"], sam, time.time() - 1)
     say(sam, me["id"], GREETING)
 
-with st.sidebar:
-    st.markdown(f'{avatar(me["name"])}<span style="color:#fff;font-size:1.15rem">Welcome back,<br>'
-                f'<b>{html.escape(me["name"])}</b> 👋</span>', unsafe_allow_html=True)
-    page = st.radio("Go to", PAGES, key="page", label_visibility="collapsed")
-    st.toggle("🔔 Message sound", value=True, key="sound")
 
-subtitle = ["Your chats", "Voice, video and 3D calls", "Posts and 24-hour status", "Your people"][PAGES.index(page)]
-st.markdown(f'<div class="hero"><h1>ConnectIT</h1><p>{subtitle}</p></div>', unsafe_allow_html=True)
-token_col, dl_col, out_col = st.columns([2, 1, 1], vertical_alignment="bottom")
-with token_col:
-    st.caption("Your connection token. Share it so people can find you.")
-    st.code(me["token"], language=None)
-dl_col.download_button("⬇️ Download history", history(), "my_history.json", "application/json", width="stretch")
-if out_col.button("Log out", width="stretch"):
-    st.session_state.clear()
-    st.rerun()
+def go_to(p):
+    st.session_state.page = p
+
+
+def clear_search():
+    st.session_state.global_search = ""
+
+
+page = st.session_state.get("page")
+if page not in PAGES:
+    page = st.session_state.page = PAGES[0]
+
+with st.sidebar:
+    st.markdown('<div class="brand">Ping<span>IT</span></div>', unsafe_allow_html=True)
+    for p in PAGES:
+        st.button(p, key=f"nav{p}", type="primary" if p == page else "tertiary", on_click=go_to, args=(p,), width="stretch")
+    st.divider()
+    st.caption("ACCOUNT")
+    with st.popover(me["name"].replace("_", "\\_"), width="stretch"):
+        st.caption("Your connection token. Share it so people can find you.")
+        st.code(me["token"], language=None)
+        st.toggle("Message sound", value=True, key="sound")
+        st.download_button("Download history", history(), "my_history.json", "application/json", width="stretch")
+        if st.button("Log out", width="stretch"):
+            st.session_state.clear()
+            st.rerun()
+
+st.markdown(f'<div class="topbar"><div><div class="ptitle">{page}</div>'
+            f'<div class="subhint">PingIT Workspace · {html.escape(me["name"])}</div></div>'
+            f'<div class="subhint">Token: <code>{html.escape(me["token"])}</code></div></div>', unsafe_allow_html=True)
+
 ringing()
 notifier()
-find = st.text_input("Search", placeholder="🔍 Find anyone by username or token", label_visibility="collapsed", key="global_search").strip()
+
+if st.session_state.get("global_search", "").strip():
+    s_col, c_col = st.columns([11, 1], vertical_alignment="center")
+    find = s_col.text_input("Search", placeholder="Find anyone by username or token", label_visibility="collapsed",
+                           key="global_search").strip()
+    c_col.button("✖", key="clear_search", on_click=clear_search, width="stretch")
+else:
+    find = st.text_input("Search", placeholder="Find anyone by username or token", label_visibility="collapsed",
+                         key="global_search").strip()
+
 if find:
     found = q("""SELECT id,name FROM users WHERE id!=? AND (token=? OR instr(lower(name), lower(?))>0)
         LIMIT 10""", me["id"], find.upper(), find)
@@ -800,6 +867,6 @@ if find:
 
 # A person can show in both search results and Besties, which would repeat button keys.
 if not (find and page == PAGES[3]):
-    [chats, callit, watchit, besties][PAGES.index(page)]()
+    [chats, callit, watchit, besties][PAGES.index(page)](bool(find))
 else:
     st.caption("Clear the search to see your besties.")
