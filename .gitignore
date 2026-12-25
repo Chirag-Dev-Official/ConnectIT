@@ -1,3 +1,7 @@
+# PingIT local secrets & data
+.env
+pingit.json
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
