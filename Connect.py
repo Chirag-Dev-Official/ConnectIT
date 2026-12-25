@@ -1,5 +1,5 @@
 """PingIT
-Run:  pip install "streamlit>=1.50"
+Run:  pip install -r requirements.txt
       streamlit run PING.py
 To make PingAI a real AI (Google Gemini): pip install google-genai, then put GEMINI_API_KEY=your-key in a file named .env next to PING.py.
 """
@@ -79,7 +79,9 @@ button[kind="tertiary"]:hover{border-color:var(--acc)!important;background:#171D
 .gone{font-style:italic;opacity:.65}
 .react{font-size:1rem;margin-top:2px}
 .badge{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;background:var(--acc);color:var(--ink)!important;border-radius:999px;font-weight:800;font-size:.75rem;line-height:1;flex-shrink:0}
-.peek{font-size:.76rem;color:var(--mute);margin:-2px 0 8px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.peek{font-size:.8rem;color:var(--mute);margin:2px 0 0 48px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wa-card-meta{display:flex;align-items:center;gap:10px;min-width:0}
+.wa-time{font-size:.76rem;color:var(--mute);white-space:nowrap}
 </style>""", unsafe_allow_html=True)
 
 
@@ -308,7 +310,13 @@ def go(page, **state):
 
 def open_chat(friend_id):
     q("UPDATE chatset SET hidden=0 WHERE uid=? AND peer=?", me["id"], friend_id)
-    st.session_state.update(page=PAGES[0], friend=friend_id, global_search="")
+    q("INSERT INTO chatset(uid,peer,seen) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET seen=excluded.seen",
+      me["id"], friend_id, time.time())
+    st.session_state.update(page=PAGES[0], friend=friend_id, chat_open=True, global_search="")
+
+
+def back_to_chats():
+    st.session_state.chat_open = False
 
 
 def start_call(to, kind):
@@ -430,7 +438,7 @@ def starred(other, name):
 
 
 @st.fragment(run_every=3)
-def thread(other, name, word, height=290):
+def thread(other, name, word, height=380):
     rows = msgs(other)
     last_in = max((m["ts"] for m in rows if m["s"] == other), default=0)  # mark this chat as read
     seen = q("SELECT seen FROM chatset WHERE uid=? AND peer=?", me["id"], other)
@@ -546,24 +554,28 @@ def chat_items():
 def pick(uid):
     q("INSERT INTO chatset(uid,peer,seen) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET seen=excluded.seen",
       me["id"], uid, time.time())
-    st.session_state.update(friend=uid, switch=True)
+    st.session_state.update(friend=uid, chat_open=True, switch=True)
 
 
 @st.fragment(run_every=2)
-def chat_list(other):
+def chat_list():
     items, _ = chat_items()
     for _, _, u, last, cs, unread in items:
-        title = ("📌 " if cs["pin"] else "") + u["name"].replace("_", "\\_") + (" · AI" if u["id"] == ai_id() else "")
-        show_badge = bool(unread and u["id"] != other)
-        badge_html = f'<span class="badge">{"99+" if unread > 99 else unread}</span>' if show_badge else ""
-        row, badge = st.columns([5.2, 1], vertical_alignment="center")
-        row.button(title, key=f"open{u['id']}", type="primary" if u["id"] == other else "tertiary",
-                   on_click=pick, args=(u["id"],), width="stretch")
-        if badge_html:
-            badge.markdown(badge_html, unsafe_allow_html=True)
-        if last:
-            stamp = time.strftime("%H:%M", time.localtime(last["ts"]))
-            st.markdown(f'<div class="peek">{html.escape(snip(last)[:36])} · {stamp}</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            c_av, c_main, c_meta = st.columns([0.75, 5.2, 1.35], vertical_alignment="center")
+            c_av.markdown(avatar(u["name"]), unsafe_allow_html=True)
+            title = ("📌 " if cs["pin"] else "") + u["name"].replace("_", "\\_") + (" · AI" if u["id"] == ai_id() else "")
+            c_main.button(title, key=f"open{u['id']}", type="primary" if u["id"] == ai_id() else "tertiary",
+                          on_click=pick, args=(u["id"],), width="stretch")
+            stamp = time.strftime("%H:%M", time.localtime(last["ts"])) if last else ""
+            badge_html = f'<span class="badge">{"99+" if unread > 99 else unread}</span>' if unread else ""
+            c_meta.markdown(
+                f'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">'
+                f'<span class="wa-time">{html.escape(stamp)}</span>{badge_html}</div>',
+                unsafe_allow_html=True,
+            )
+            if last:
+                st.markdown(f'<div class="peek">{html.escape(snip(last)[:72])}</div>', unsafe_allow_html=True)
     if st.session_state.pop("switch", False):
         st.rerun()
 
@@ -575,75 +587,75 @@ def chats(searching=False):
     names = {t[2]["id"]: t[2]["name"] for t in items}
     if st.session_state.get("friend") not in names:
         st.session_state.friend = next(iter(names))
+
+    # WhatsApp-style full-screen flow: chat list by default, full-width conversation on click.
+    if not st.session_state.get("chat_open", False):
+        st.markdown('<div class="rail-head">Chats</div>', unsafe_allow_html=True)
+        chat_list()
+        return
+
     other = st.session_state.friend
     name = names[other]
 
-    # Split-pane layout: chat threads on the left, active conversation in the main stage.
-    rail, stage = st.columns([1.25, 2.75], gap="medium")
-    with rail:
-        with st.container(border=True):
-            st.markdown('<div class="rail-head">Conversations</div>', unsafe_allow_html=True)
-            chat_list(other)
-
-    with stage:
-        head, voice, video, menu = st.columns([5.2, 1, 1, 1.1], vertical_alignment="center")
-        head.markdown(f'<div class="chat-head" style="margin-bottom:0">{avatar(name)}'
-                      f'<span class="who"><b>{html.escape(name)}</b>'
-                      f'<small>{"AI assistant" if other == ai_id() else "Besty"}</small></span></div>', unsafe_allow_html=True)
-        voice.button("Voice", on_click=start_call, args=(other, "Voice"), width="stretch")
-        video.button("Video", on_click=start_call, args=(other, "Video"), width="stretch")
-        with menu.popover("More", width="stretch"):
-            word = st.text_input("Search in this chat", key=f"find{other}")
-            if st.button("ℹ️ Contact info", key="mi", width="stretch"):
-                info(other, name)
-            if st.button("⭐ Starred messages", key="ms", width="stretch"):
-                starred(other, name)
-            pinned = bool(sets.get(other) and sets[other]["pin"])
-            st.button("📌 Unpin chat" if pinned else "📌 Pin chat", key="mp", on_click=q, width="stretch", args=(
-                "INSERT INTO chatset(uid,peer,pin) VALUES(?,?,1) ON CONFLICT(uid,peer) DO UPDATE SET pin=1-pin",
-                me["id"], other))
-            st.download_button("📤 Export chat", export(other, name), f"chat_{name}.txt", width="stretch")
-            pair = (me["id"], other, other, me["id"])
-            if st.button("🧹 Clear chat", key="mc", width="stretch"):
-                confirm("Clear all messages in this chat for you?", [(
-                    "INSERT INTO chatset(uid,peer,cleared) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET cleared=excluded.cleared",
-                    (me["id"], other, time.time()))])
-            if st.button("🗑️ Delete chat", key="mx", width="stretch"):
-                confirm("Delete this chat for you? It returns when a new message arrives.", [(
-                    "INSERT INTO chatset(uid,peer,cleared,hidden) VALUES(?,?,?,1) ON CONFLICT(uid,peer) "
-                    "DO UPDATE SET cleared=excluded.cleared, hidden=1", (me["id"], other, time.time()))])
-            if st.button("💾 Delete cache (media)", key="mk", width="stretch"):
-                confirm("Remove all photos, videos and files from this chat for both of you? Text stays.", [(
-                    "UPDATE messages SET file=NULL, mime=NULL, fname='🧹 Media removed' WHERE file IS NOT NULL "
-                    "AND ((s=? AND r=?) OR (s=? AND r=?))", pair)])
-        if other == ai_id():
-            if not api_key():
-                st.warning("PingAI is in basic mode. Put GEMINI_API_KEY=your-key in a .env file next to PING.py, then restart.")
-            elif not has_sdk():
-                st.warning("Almost there: run  pip install google-genai  and restart the app.")
-        area = st.container()
-        rid = st.session_state.get(f"reply{other}")
-        if rid:
-            orig = q("SELECT body,fname FROM messages WHERE id=?", rid)
-            c1, c2 = st.columns([6, 1], vertical_alignment="center")
-            c1.markdown("<small>↩️ Replying to: " + html.escape(((orig[0]["body"] or orig[0]["fname"] or "") if orig else "")[:60])
-                        + "</small>", unsafe_allow_html=True)
-            c2.button("✖", key="rx", on_click=st.session_state.pop, args=(f"reply{other}", None))
-        if text := st.chat_input(f"Message {name}"):
-            send(other, text, reply=st.session_state.pop(f"reply{other}", None))
-        attach, opts, _ = st.columns([1.3, 2, 6])
-        with attach.popover("Attach", width="stretch"):
-            with st.form("attach", clear_on_submit=True):
-                up = st.file_uploader("Photo, video, audio or file")
-                if st.form_submit_button("Send") and up:
-                    if up.size > MAX_MB * 1024 * 1024:
-                        st.error(f"Keep files under {MAX_MB} MB.")
-                    else:
-                        send(other, "", up)
-        with opts.popover("Message options", width="stretch"):
-            message_options(other, name)
-        with area:
-            thread(other, name, word, height=220 if searching else 290)
+    back, head, voice, video, menu = st.columns([1.1, 4.4, 1, 1, 1.1], vertical_alignment="center")
+    back.button("← Chats", key="back_to_chats", on_click=back_to_chats, width="stretch")
+    head.markdown(f'<div class="chat-head" style="margin-bottom:0">{avatar(name)}'
+                  f'<span class="who"><b>{html.escape(name)}</b>'
+                  f'<small>{"AI assistant" if other == ai_id() else "Besty"}</small></span></div>', unsafe_allow_html=True)
+    voice.button("Voice", on_click=start_call, args=(other, "Voice"), width="stretch")
+    video.button("Video", on_click=start_call, args=(other, "Video"), width="stretch")
+    with menu.popover("More", width="stretch"):
+        word = st.text_input("Search in this chat", key=f"find{other}")
+        if st.button("ℹ️ Contact info", key="mi", width="stretch"):
+            info(other, name)
+        if st.button("⭐ Starred messages", key="ms", width="stretch"):
+            starred(other, name)
+        pinned = bool(sets.get(other) and sets[other]["pin"])
+        st.button("📌 Unpin chat" if pinned else "📌 Pin chat", key="mp", on_click=q, width="stretch", args=(
+            "INSERT INTO chatset(uid,peer,pin) VALUES(?,?,1) ON CONFLICT(uid,peer) DO UPDATE SET pin=1-pin",
+            me["id"], other))
+        st.download_button("📤 Export chat", export(other, name), f"chat_{name}.txt", width="stretch")
+        pair = (me["id"], other, other, me["id"])
+        if st.button("🧹 Clear chat", key="mc", width="stretch"):
+            confirm("Clear all messages in this chat for you?", [(
+                "INSERT INTO chatset(uid,peer,cleared) VALUES(?,?,?) ON CONFLICT(uid,peer) DO UPDATE SET cleared=excluded.cleared",
+                (me["id"], other, time.time()))])
+        if st.button("🗑️ Delete chat", key="mx", width="stretch"):
+            confirm("Delete this chat for you? It returns when a new message arrives.", [(
+                "INSERT INTO chatset(uid,peer,cleared,hidden) VALUES(?,?,?,1) ON CONFLICT(uid,peer) "
+                "DO UPDATE SET cleared=excluded.cleared, hidden=1", (me["id"], other, time.time()))])
+        if st.button("💾 Delete cache (media)", key="mk", width="stretch"):
+            confirm("Remove all photos, videos and files from this chat for both of you? Text stays.", [(
+                "UPDATE messages SET file=NULL, mime=NULL, fname='🧹 Media removed' WHERE file IS NOT NULL "
+                "AND ((s=? AND r=?) OR (s=? AND r=?))", pair)])
+    if other == ai_id():
+        if not api_key():
+            st.warning("PingAI is in basic mode. Put GEMINI_API_KEY=your-key in a .env file next to PING.py, then restart.")
+        elif not has_sdk():
+            st.warning("Almost there: run  pip install google-genai  and restart the app.")
+    area = st.container()
+    rid = st.session_state.get(f"reply{other}")
+    if rid:
+        orig = q("SELECT body,fname FROM messages WHERE id=?", rid)
+        c1, c2 = st.columns([6, 1], vertical_alignment="center")
+        c1.markdown("<small>↩️ Replying to: " + html.escape(((orig[0]["body"] or orig[0]["fname"] or "") if orig else "")[:60])
+                    + "</small>", unsafe_allow_html=True)
+        c2.button("✖", key="rx", on_click=st.session_state.pop, args=(f"reply{other}", None))
+    if text := st.chat_input(f"Message {name}"):
+        send(other, text, reply=st.session_state.pop(f"reply{other}", None))
+    attach, opts, _ = st.columns([1.3, 2, 6])
+    with attach.popover("Attach", width="stretch"):
+        with st.form("attach", clear_on_submit=True):
+            up = st.file_uploader("Photo, video, audio or file")
+            if st.form_submit_button("Send") and up:
+                if up.size > MAX_MB * 1024 * 1024:
+                    st.error(f"Keep files under {MAX_MB} MB.")
+                else:
+                    send(other, "", up)
+    with opts.popover("Message options", width="stretch"):
+        message_options(other, name)
+    with area:
+        thread(other, name, word, height=310 if searching else 390)
 
 
 # ---------- CallIT ----------
@@ -811,6 +823,8 @@ if sam and not link(me["id"], sam):
 
 def go_to(p):
     st.session_state.page = p
+    if p == PAGES[0]:
+        st.session_state.chat_open = False
 
 
 def clear_search():
