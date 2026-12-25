@@ -4,7 +4,9 @@ Run:  pip install -r requirements.txt
 To make PingAI a real AI (Google Gemini): pip install google-genai, then put GEMINI_API_KEY=your-key in a file named .env next to PING.py.
 """
 import base64, hashlib, html, importlib.util, json, os, re, secrets, sqlite3, threading, time
+from datetime import datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -35,6 +37,33 @@ for old in ("connectit.json", "chatit.json"):  # keep data saved under the earli
 MAX_MB = 10
 MIN_PW = 7  # passwords only need to be above 6 characters; any characters are allowed
 PAGES = ["ChatIT", "CallIT", "WatchIT", "Besties"]
+TIMEZONES = [
+    "Etc/GMT+12",
+    "Pacific/Pago_Pago",
+    "Pacific/Honolulu",
+    "America/Anchorage",
+    "America/Los_Angeles",
+    "America/Denver",
+    "America/Chicago",
+    "America/New_York",
+    "America/Halifax",
+    "America/Sao_Paulo",
+    "Atlantic/South_Georgia",
+    "Atlantic/Azores",
+    "UTC",
+    "Europe/Berlin",
+    "Africa/Johannesburg",
+    "Europe/Moscow",
+    "Asia/Dubai",
+    "Asia/Karachi",
+    "Asia/Kolkata",
+    "Asia/Dhaka",
+    "Asia/Bangkok",
+    "Asia/Singapore",
+    "Asia/Tokyo",
+    "Australia/Sydney",
+    "Pacific/Guadalcanal",
+]
 rng = secrets.SystemRandom()
 
 st.set_page_config(page_title="PingIT", page_icon="💬", layout="wide")
@@ -87,7 +116,7 @@ button[kind="tertiary"]:hover{border-color:var(--acc)!important;background:#171D
 
 # ---------- data: kept in pingit.json, queried through an in-memory database ----------
 SCHEMA = {
-    "users": "id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, salt BLOB, pw BLOB, token TEXT UNIQUE",
+    "users": "id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, salt BLOB, pw BLOB, token TEXT UNIQUE, tz TEXT DEFAULT 'UTC'",
     "besties": "a INT, b INT, status TEXT, UNIQUE(a,b)",
     "messages": "id INTEGER PRIMARY KEY, s INT, r INT, body TEXT, file BLOB, fname TEXT, mime TEXT, ts REAL, reply INT, edited INT DEFAULT 0, gone INT DEFAULT 0, hide TEXT DEFAULT ',', stars TEXT DEFAULT ',', react TEXT DEFAULT ''",
     "calls": "id INTEGER PRIMARY KEY, s INT, r INT, kind TEXT, room TEXT, ts REAL",
@@ -113,7 +142,11 @@ def store(schema_key):
         for table in SCHEMA:
             for row in saved.get(table, []):
                 values = [base64.b64decode(v["b64"]) if isinstance(v, dict) else v for v in row.values()]
-                con.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", values)
+                cols = list(row.keys())
+                if table == "users" and "tz" not in cols:
+                    cols.append("tz")
+                    values.append("UTC")
+                con.execute(f"INSERT INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", values)
     con.commit()
     return con, threading.RLock()
 
@@ -138,6 +171,22 @@ def q(sql, *args):
         return cur.lastrowid
 
 
+def get_tz(tz_name=None):
+    name = tz_name or (me["tz"] if "me" in globals() and me else "UTC")
+    try:
+        return ZoneInfo(name or "UTC")
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
+def clock(ts, tz_name=None):
+    return datetime.fromtimestamp(ts, tz=get_tz(tz_name)).strftime("%d %b, %H:%M")
+
+
+def short_stamp(ts, tz_name=None):
+    return datetime.fromtimestamp(ts, tz=get_tz(tz_name)).strftime("%H:%M")
+
+
 def history():
     """This user's own history as readable JSON."""
     uid = me["id"]
@@ -149,7 +198,7 @@ def history():
         "posts": q("SELECT body, story, ts FROM posts WHERE uid=?", uid),
         "comments": q("SELECT post, body, ts FROM comments WHERE uid=?", uid),
     }
-    return json.dumps({k: [{**dict(r), "ts": clock(r["ts"])} for r in v] for k, v in data.items()},
+    return json.dumps({k: [{**dict(r), "ts": clock(r["ts"], me["tz"])} for r in v] for k, v in data.items()},
                       ensure_ascii=False, indent=2)
 
 
@@ -166,10 +215,6 @@ def make_token():
 
 def hashed(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
-
-
-def clock(ts):
-    return time.strftime("%d %b, %H:%M", time.localtime(ts))
 
 
 def link(a, b):
@@ -196,7 +241,7 @@ def ai_id():
             q("UPDATE messages SET body=? WHERE s=? AND (body LIKE ? OR body LIKE ?)", GREETING, rows[0]["id"],
               "Hi, I'm Sam%", "Hi, I'm ConnectAI%")
         return None if rows[0]["pw"] else rows[0]["id"]
-    sid = q("INSERT INTO users(name,salt,pw,token) VALUES('PingAI',?,?,?)", b"", b"", make_token())
+    sid = q("INSERT INTO users(name,salt,pw,token,tz) VALUES('PingAI',?,?,?,'UTC')", b"", b"", make_token())
     q("INSERT INTO posts(uid,body,story,ts) VALUES(?,?,0,?)", sid, "Welcome to PingIT! 🎉", time.time())
     return sid
 
@@ -348,6 +393,7 @@ def login():
     with st.form("auth"):
         name = st.text_input("Username").strip()
         pw = st.text_input("Password", type="password")
+        tz = st.selectbox("Time zone", TIMEZONES, index=TIMEZONES.index("Asia/Kolkata")) if mode == "Create account" else None
         if not st.form_submit_button(mode, type="primary"):
             return
     rows = q("SELECT * FROM users WHERE name=?", name)
@@ -360,7 +406,8 @@ def login():
             return st.error(f"Password must be at least {MIN_PW} characters. Any characters are fine.")
         salt = secrets.token_bytes(16)
         try:
-            uid = q("INSERT INTO users(name,salt,pw,token) VALUES(?,?,?,?)", name, salt, hashed(pw, salt), make_token())
+            uid = q("INSERT INTO users(name,salt,pw,token,tz) VALUES(?,?,?,?,?)",
+                    name, salt, hashed(pw, salt), make_token(), tz or "UTC")
         except sqlite3.IntegrityError:
             return st.error("That username is taken. Try another.")
     elif rows and secrets.compare_digest(rows[0]["pw"], hashed(pw, rows[0]["salt"])):
@@ -402,7 +449,7 @@ def forward(mid):
 
 
 def export(other, name):
-    return "\n".join(f"[{clock(m['ts'])}] {'You' if m['s'] == me['id'] else name}: {snip(m)}" for m in msgs(other))
+    return "\n".join(f"[{clock(m['ts'], me['tz'])}] {'You' if m['s'] == me['id'] else name}: {snip(m)}" for m in msgs(other))
 
 
 @st.dialog("Are you sure?")
@@ -431,7 +478,7 @@ def starred(other, name):
     tag = f",{me['id']},"
     rows = [m for m in msgs(other) if tag in m["stars"] and not m["gone"]]
     for m in rows:
-        st.caption(("You" if m["s"] == me["id"] else name) + " · " + clock(m["ts"]))
+        st.caption(("You" if m["s"] == me["id"] else name) + " · " + clock(m["ts"], me["tz"]))
         st.text(snip(m))
     if not rows:
         st.caption("Nothing starred yet. Use Message options, pick a message and tap Star.")
@@ -463,7 +510,7 @@ def thread(other, name, word, height=380):
             note = ("⭐ " if tag in m["stars"] else "") + ("edited · " if m["edited"] else "")
             cls = "bubble" + (" me" if m["s"] == me["id"] else "") + (" gone" if m["gone"] else "")
             st.markdown(f'<div class="{cls}">{quote}{html.escape(snip(m))}{chips}'
-                        f'<span class="time">{note}{clock(m["ts"])}</span></div>', unsafe_allow_html=True)
+                        f'<span class="time">{note}{clock(m["ts"], me["tz"])}</span></div>', unsafe_allow_html=True)
             if m["file"] and not m["gone"]:
                 media(m["file"], m["mime"], m["fname"], f"m{m['id']}")
 
@@ -474,7 +521,7 @@ def message_options(other, name):
         return st.caption("No messages yet.")
     by = {m["id"]: m for m in recent}
     mid = st.selectbox("Pick a message", list(by), key=f"sel{other}", format_func=lambda i: (
-        "You" if by[i]["s"] == me["id"] else name) + " · " + clock(by[i]["ts"]) + " · " + snip(by[i])[:30])
+        "You" if by[i]["s"] == me["id"] else name) + " · " + clock(by[i]["ts"], me["tz"]) + " · " + snip(by[i])[:30])
     m, tag = by[mid], f",{me['id']},"
     mine, starred_now = m["s"] == me["id"], tag in m["stars"]
     if m["body"]:
@@ -500,7 +547,7 @@ def message_options(other, name):
     if others:
         st.selectbox("Forward to", list(others), key=f"fw{mid}", format_func=others.get)
         st.button("↪️ Forward", key="fwd", on_click=forward, args=(mid,))
-    st.caption(f"Info: sent {clock(m['ts'])}" + (" · edited" if m["edited"] else ""))
+    st.caption(f"Info: sent {clock(m['ts'], me['tz'])}" + (" · edited" if m["edited"] else ""))
 
 
 DING = """<script>
@@ -567,7 +614,7 @@ def chat_list():
             title = ("📌 " if cs["pin"] else "") + u["name"].replace("_", "\\_") + (" · AI" if u["id"] == ai_id() else "")
             c_main.button(title, key=f"open{u['id']}", type="primary" if u["id"] == ai_id() else "tertiary",
                           on_click=pick, args=(u["id"],), width="stretch")
-            stamp = time.strftime("%H:%M", time.localtime(last["ts"])) if last else ""
+            stamp = short_stamp(last["ts"], me["tz"]) if last else ""
             badge_html = f'<span class="badge">{"99+" if unread > 99 else unread}</span>' if unread else ""
             c_meta.markdown(
                 f'<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">'
@@ -712,7 +759,7 @@ def callit(searching=False):
             for c in calls:
                 left, right = st.columns([3.2, 1], vertical_alignment="center")
                 arrow, who = ("↗️", c["callee"]) if c["s"] == me["id"] else ("↙️", c["caller"])
-                left.caption(f"{arrow} {who} · {c['kind']} · {clock(c['ts'])}")
+                left.caption(f"{arrow} {who} · {c['kind']} · {clock(c['ts'], me['tz'])}")
                 right.button("Join", key=f"j{c['id']}", on_click=go, args=(PAGES[1],), kwargs={"live": c["id"]})
 
 
@@ -756,7 +803,7 @@ def watchit(searching=False):
         for p in posts:
             pid = p["id"]
             with st.container(border=True):
-                st.markdown(f"**{html.escape(p['name'])}** · {clock(p['ts'])}")
+                st.markdown(f"**{html.escape(p['name'])}** · {clock(p['ts'], me['tz'])}")
                 if p["body"]:
                     st.text(p["body"])
                 if p["file"]:
@@ -831,6 +878,10 @@ def clear_search():
     st.session_state.global_search = ""
 
 
+def save_tz():
+    q("UPDATE users SET tz=? WHERE id=?", st.session_state.tz_pick, me["id"])
+
+
 page = st.session_state.get("page")
 if page not in PAGES:
     page = st.session_state.page = PAGES[0]
@@ -844,6 +895,8 @@ with st.sidebar:
     with st.popover(me["name"].replace("_", "\\_"), width="stretch"):
         st.caption("Your connection token. Share it so people can find you.")
         st.code(me["token"], language=None)
+        tz_opts = TIMEZONES if me["tz"] in TIMEZONES else [me["tz"], *TIMEZONES]
+        st.selectbox("Time zone", tz_opts, index=tz_opts.index(me["tz"]), key="tz_pick", on_change=save_tz)
         st.toggle("Message sound", value=True, key="sound")
         st.download_button("Download history", history(), "my_history.json", "application/json", width="stretch")
         if st.button("Log out", width="stretch"):
