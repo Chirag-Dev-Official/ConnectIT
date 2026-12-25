@@ -37,6 +37,7 @@ for old in ("connectit.json", "chatit.json"):  # keep data saved under the earli
 MAX_MB = 10
 MIN_PW = 7  # passwords only need to be above 6 characters; any characters are allowed
 PAGES = ["ChatIT", "CallIT", "WatchIT", "Besties"]
+CEO_USERNAME = "Akshaj_Ceo_Official"
 TIMEZONES = [
     "Etc/GMT+12",
     "Pacific/Pago_Pago",
@@ -124,6 +125,7 @@ SCHEMA = {
     "chatset": "uid INT, peer INT, pin INT DEFAULT 0, hidden INT DEFAULT 0, cleared REAL DEFAULT 0, seen REAL, UNIQUE(uid,peer)",
     "likes": "post INT, uid INT, UNIQUE(post,uid)",
     "comments": "id INTEGER PRIMARY KEY, post INT, uid INT, body TEXT, ts REAL",
+    "meta": "key TEXT PRIMARY KEY, value TEXT",
 }
 
 
@@ -215,6 +217,64 @@ def make_token():
 
 def hashed(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200_000)
+
+
+def is_ceo(user):
+    return bool(user) and user["name"].lower() == CEO_USERNAME.lower()
+
+
+def is_reserved_name(name):
+    cleaned = name.replace(" ", "").replace("_", "").lower()
+    return cleaned in ("connectai", "pingai") or name.strip().lower() == CEO_USERNAME.lower()
+
+
+def seed_ceo_account():
+    """Pre-seeds the CEO account after reboots if CEO_PASSWORD is set in env or st.secrets."""
+    try:
+        ceo_pw = os.environ.get("CEO_PASSWORD") or st.secrets.get("CEO_PASSWORD", "")
+    except Exception:
+        ceo_pw = ""
+    if not isinstance(ceo_pw, str) or len(ceo_pw) < MIN_PW:
+        return
+    if q("SELECT id FROM users WHERE LOWER(name)=LOWER(?)", CEO_USERNAME):
+        return
+    salt = secrets.token_bytes(16)
+    try:
+        q("INSERT INTO users(name,salt,pw,token,tz) VALUES(?,?,?,?,?)",
+          CEO_USERNAME, salt, hashed(ceo_pw, salt), make_token(), "Asia/Kolkata")
+    except sqlite3.IntegrityError:
+        pass
+
+
+def get_broadcast():
+    row = q("SELECT value FROM meta WHERE key='broadcast'")
+    if not row:
+        return None
+    try:
+        data = json.loads(row[0]["value"])
+    except Exception:
+        return None
+    if data.get("active") and time.time() < data.get("expires_at", 0):
+        return data
+    return None
+
+
+def set_broadcast(msg, hours, user):
+    if not is_ceo(user):
+        return
+    payload = {
+        "active": True,
+        "msg": msg.strip(),
+        "expires_at": time.time() + (hours * 3600),
+        "version": int(time.time()),
+    }
+    q("INSERT OR REPLACE INTO meta(key,value) VALUES('broadcast',?)", json.dumps(payload))
+
+
+def clear_broadcast(user):
+    if not is_ceo(user):
+        return
+    q("DELETE FROM meta WHERE key='broadcast'")
 
 
 def link(a, b):
@@ -400,7 +460,7 @@ def login():
     if mode == "Create account":
         if not (3 <= len(name) <= 20 and re.fullmatch(r"[A-Za-z0-9_]+( [A-Za-z0-9_]+)*", name)):
             return st.error("Username: 3 to 20 characters. Letters, numbers, _ and single spaces are fine, like Chai bhai.")
-        if name.replace(" ", "").replace("_", "").lower() in ("connectai", "pingai"):
+        if is_reserved_name(name):
             return st.error("That name is reserved. Try another.")
         if len(pw) < MIN_PW:
             return st.error(f"Password must be at least {MIN_PW} characters. Any characters are fine.")
@@ -458,6 +518,25 @@ def confirm(text, jobs):
     if st.button("Yes, do it", type="primary"):
         for sql, args in jobs:
             q(sql, *args)
+        st.rerun()
+
+
+@st.dialog("Send Global Emergency Alert")
+def broadcast_dialog():
+    hours = st.number_input("Buffer time (hours)", min_value=1, max_value=720, value=72, step=1)
+    body = st.text_area(
+        "Alert message",
+        value="PingIT will be rebooting soon. All data will be cleared. Please download your history backup now!",
+        height=120,
+    )
+    col1, col2 = st.columns(2)
+    if col1.button("Send to ALL Users", type="primary", width="stretch"):
+        set_broadcast(body, int(hours), me)
+        st.session_state["show_broadcast_form"] = False
+        st.rerun()
+    if col2.button("Clear Active Alert", width="stretch"):
+        clear_broadcast(me)
+        st.session_state["show_broadcast_form"] = False
         st.rerun()
 
 
@@ -855,11 +934,53 @@ def besties(searching=False):
 
 
 # ---------- app ----------
+seed_ceo_account()
+
 if "uid" not in st.session_state:
     login()
     st.stop()
-me = q("SELECT * FROM users WHERE id=?", st.session_state.uid)[0]
+me_rows = q("SELECT * FROM users WHERE id=?", st.session_state.uid)
+if not me_rows:
+    st.session_state.clear()
+    st.rerun()
+me = me_rows[0]
 st.session_state.pop("jump", None)
+
+alert = get_broadcast()
+if alert and st.session_state.get("alert_ack") != alert["version"]:
+    st.markdown(
+        """<style>
+        .stApp{background:#7F1D1D !important;color:#FFFFFF !important}
+        header,[data-testid="stSidebar"]{display:none !important}
+        .alert-box{text-align:center;padding:10vh 24px 20px}
+        .alert-box h1{color:#FFFFFF;font-size:2.4rem;margin-bottom:10px}
+        .alert-box p{color:#FEE2E2;font-size:1.15rem;max-width:680px;margin:0 auto 20px}
+        .alert-timer{font-size:3rem;font-weight:800;letter-spacing:2px;color:#FFFFFF}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
+    @st.fragment(run_every=1)
+    def alert_countdown():
+        left = max(0, int(alert["expires_at"] - time.time()))
+        hrs, rem = divmod(left, 3600)
+        mins, secs = divmod(rem, 60)
+        st.markdown(
+            f'<div class="alert-box"><h1>⚠️ EMERGENCY REBOOT ALERT</h1>'
+            f'<p>{html.escape(alert["msg"])}</p>'
+            f'<div class="alert-timer">{hrs:02d}:{mins:02d}:{secs:02d}</div>'
+            f'<p style="margin-top:8px;opacity:.9">Time remaining before reboot</p></div>',
+            unsafe_allow_html=True,
+        )
+
+    alert_countdown()
+    _, mid_col, _ = st.columns([1, 2, 1])
+    with mid_col:
+        st.download_button("Download history", history(), "my_history.json", "application/json", width="stretch")
+        if st.button("OK", type="primary", width="stretch"):
+            st.session_state["alert_ack"] = alert["version"]
+            st.rerun()
+    st.stop()
 
 sam = ai_id()
 if sam and not link(me["id"], sam):
@@ -898,10 +1019,16 @@ with st.sidebar:
         tz_opts = TIMEZONES if me["tz"] in TIMEZONES else [me["tz"], *TIMEZONES]
         st.selectbox("Time zone", tz_opts, index=tz_opts.index(me["tz"]), key="tz_pick", on_change=save_tz)
         st.toggle("Message sound", value=True, key="sound")
+        if is_ceo(me):
+            if st.button("🚨 Emergency Broadcast", type="primary", width="stretch"):
+                st.session_state["show_broadcast_form"] = True
         st.download_button("Download history", history(), "my_history.json", "application/json", width="stretch")
         if st.button("Log out", width="stretch"):
             st.session_state.clear()
             st.rerun()
+
+if st.session_state.get("show_broadcast_form") and is_ceo(me):
+    broadcast_dialog()
 
 st.markdown(f'<div class="topbar"><div><div class="ptitle">{page}</div>'
             f'<div class="subhint">PingIT Workspace · {html.escape(me["name"])}</div></div>'
